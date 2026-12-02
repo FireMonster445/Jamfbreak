@@ -83,7 +83,7 @@ foreach ($ios26Dir in $ios26Dirs) {
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName "Manifest.plist") }
     if (-not $ios26Donors) {
         Write-Warning "No iOS 26.6.2+ donor backup found in $ios26Dir"
-        Write-Warning "Devices on iOS 26.6.2-27.0.1 need a reviewed donor there."
+        Write-Warning "Devices on iOS 26.6.2-27.2 need a reviewed donor there."
     } else {
         Write-Step "Found iOS 26.6.2+ donor in $(Split-Path $ios26Dir -Leaf): $($ios26Donors[0].Name)"
     }

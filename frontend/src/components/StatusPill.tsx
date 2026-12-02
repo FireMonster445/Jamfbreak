@@ -22,7 +22,6 @@ export function StatusPill({ status }: { status: Status }) {
     <div
       className={cn(
         "bg-panel inline-flex h-9 items-center gap-2.5 rounded-lg px-3",
-        "hacker-flicker",
       )}
     >
       <span className="text-ink text-sm font-medium whitespace-nowrap">

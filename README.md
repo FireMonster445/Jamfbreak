@@ -22,6 +22,8 @@ It provides a settings-based MDM bypass and restore workflow designed to avoid a
 -  **MDM removal workflow** — removes the local management configuration from the restored device state
 -  **No intentional factory reset** — Jamfbreak does not use a firmware restore as part of its bypass process
 -  **GUI & CLI** — use the minimalist graphical interface or command line
+-  **Restart confirmation** — after a successful restore the GUI asks whether to restart the device; the restart only happens if you confirm
+-  **Wallpaper preservation** — the donor's wallpaper entries are stripped from the working copy so the device keeps its own wallpaper
 -  **Fail-closed safety checks** — validation is performed before modifying or restoring a backup
 -  **No account or license required** — Jamfbreak does not require an online account or license key
 -  **Offline testing** — core backup and restore logic includes automated safety tests
@@ -99,14 +101,18 @@ Jamfbreak performs additional validation around this process to reduce accidenta
 
 ### Version-aware backup routing
 
-Devices reporting iOS/iPadOS 26.6.2 or newer (up to iOS 27.0.1) use the
+Devices reporting iOS/iPadOS 26.6.2 or newer (up to iOS 27.2) use the
 RodbautisTV 2026 method: iPads automatically select the reviewed modern iPad
 donor under `backups/ios26-ipad/`, and iPhones select the modern iPhone donor
 under `backups/ios26-iphone/`. Older devices continue to use the legacy donor.
 All paths use the same guarded Python pipeline: validate, copy, edit, verify,
-settings-only restore, and restart only after a zero restore exit code.
+settings-only restore, and a restart only after a zero restore exit code (the
+GUI asks you to confirm before it sends the restart).
 
-Devices above iOS 27.0.1 are refused before any device modification: no
+The v1.0.9 portable release ships both modern donors under `backups/`:
+`ios26-ipad/` for iPads and `ios26-iphone/` for iPhones.
+
+Devices above iOS 27.2 are refused before any device modification: no
 reviewed donor exists for those versions, and an unvalidated settings restore
 is a data-loss and boot risk.
 
@@ -116,11 +122,6 @@ while its unconditional restart would bypass Jamfbreak's failed-restore
 safeguard. The RodbautisTV 2026 method is implemented natively with the same
 restore command and Manifest.plist identity targets, minus the unconditional
 restart.
-
-The original third-party batch wrapper is not executed. Its renamed device
-helpers are byte-identical to the reviewed helpers already used by Jamfbreak,
-while its unconditional restart would bypass Jamfbreak's failed-restore
-safeguard.
 
 ---
 
@@ -312,7 +313,7 @@ JamfBreakv2/
 │   ├── __init__.py
 │   ├── patcher.py
 │   ├── gui.py
-│   ├── gui_html.py
+│   ├── gui_bundle.py
 │   ├── device.py
 │   ├── rodo_pipeline.py
 │   ├── setup.ps1
@@ -332,7 +333,7 @@ JamfBreakv2/
 | `rodo_pipeline.py` | Validation and restore pipeline |
 | `patcher.py` | CLI entry point |
 | `gui.py` | Windows GUI launcher |
-| `gui_html.py` | GUI interface |
+| `gui_bundle.py` | Compiled GUI bundle (built from `frontend/`) |
 | `setup.ps1` | Local environment validation |
 | `smoke_test.py` | Offline regression and safety tests |
 
@@ -363,7 +364,7 @@ Make sure:
 
 Place the reviewed donor backup in the expected directory: `backups/` for
 older devices, `backups/ios26-ipad/` or `backups/ios26-iphone/` for devices
-on iOS 26.6.2 through 27.0.1.
+on iOS 26.6.2 through 27.2.
 
 ###  `Manifest.plist` is invalid
 

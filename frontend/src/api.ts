@@ -10,6 +10,7 @@ interface PywebviewApi {
   get_state: () => Promise<AppState>;
   refresh: () => Promise<{ ok: boolean }>;
   start_bypass: () => Promise<{ ok: boolean; error?: string }>;
+  restart_device: () => Promise<{ ok: boolean; error?: string }>;
   get_about: () => Promise<AboutInfo>;
   open_github: () => Promise<{ ok: boolean }>;
 }
@@ -65,6 +66,15 @@ export async function startBypass(): Promise<{
   const api = bridge();
   if (!api?.start_bypass) return { ok: false, error: "no bridge" };
   return api.start_bypass();
+}
+
+export async function restartDevice(): Promise<{
+  ok: boolean;
+  error?: string;
+}> {
+  const api = bridge();
+  if (!api?.restart_device) return { ok: false, error: "no bridge" };
+  return api.restart_device();
 }
 
 export async function getAbout(): Promise<AboutInfo> {

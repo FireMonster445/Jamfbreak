@@ -185,6 +185,25 @@ def get_device_info(udid: str | None = None) -> DeviceInfo:
     )
 
 
+def restart_device(udid: str) -> bool:
+    """
+    Ask the device to reboot via idevicerestart (returns True on exit 0).
+
+    idevicerestart politely requests a reboot through lockdownd; it never
+    touches firmware or the boot chain. Callers are responsible for only
+    restarting after a successful restore (exit 0) — see rodo_pipeline.
+    """
+    proc = subprocess.run(
+        [_bin("idevicerestart"), "-u", udid],
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=30,
+        creationflags=subprocess_creation_flags(),
+    )
+    return proc.returncode == 0
+
+
 def validate_restore_tool(exe: str) -> None:
     """Fail closed if the supplied idevicebackup2 lacks required options."""
     try:

@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
-import type { AboutInfo, AppState, LogEntry, ThemeName } from "./types";
+import type {
+  AboutInfo,
+  AppState,
+  LogEntry,
+  Status,
+  ThemeName,
+} from "./types";
 import * as api from "./api";
 import { StatusPill } from "./components/StatusPill";
 import { DeviceGrid } from "./components/DeviceGrid";
 import { ActionButton } from "./components/ActionButton";
 import { Console } from "./components/Console";
 import { SettingsDialog } from "./components/SettingsDialog";
-import { HackerText } from "./components/HackerText";
-import { HackerShell } from "./components/HackerShell";
+import { RestartDialog } from "./components/RestartDialog";
 import { IconButton } from "./components/IconButton";
 import { BookIcon, SettingsIcon } from "./components/icons";
-import { cn } from "./lib/utils";
 import logoUrl from "./assets/logo.png";
 
 const REPO_URL = "https://github.com/FireMonster445/Jamfbreak";
@@ -20,9 +24,11 @@ const APPLE_EASE = [0.32, 0.72, 0, 1] as const;
 
 function currentTheme(): ThemeName {
   const saved = window.localStorage.getItem("jamfbreak-theme");
-  return saved === "light" || saved === "dark" || saved === "hacker"
-    ? saved
-    : "dark";
+  if (saved === "light" || saved === "dark") return saved;
+  // Retired themes (e.g. "hacker") fall back to the default and get
+  // overwritten so stale values cannot linger.
+  if (saved) window.localStorage.setItem("jamfbreak-theme", "dark");
+  return "dark";
 }
 
 export default function App() {
@@ -36,7 +42,14 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [about, setAbout] = useState<AboutInfo | null>(null);
   const [working, setWorking] = useState(false);
+  const [restartOpen, setRestartOpen] = useState(false);
   const mounted = useRef(false);
+  const prevStatus = useRef<Status>(state.status);
+
+  // The bypass pipeline runs without auto-reboot in the GUI: when it
+  // succeeds (= status becomes "success"), the user is asked whether
+  // the device should be restarted now. A failed restore never opens
+  // the prompt.
 
   // Header version fits the polish; fetched once at startup.
   useEffect(() => {
@@ -47,6 +60,14 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
   }, [theme]);
+
+  // Status -> restart prompt (only on a success transition).
+  useEffect(() => {
+    if (prevStatus.current !== "success" && state.status === "success") {
+      setRestartOpen(true);
+    }
+    prevStatus.current = state.status;
+  }, [state.status]);
 
   const poll = useCallback(async () => {
     const next = await api.getState();
@@ -110,34 +131,15 @@ export default function App() {
     await api.refresh();
   }
 
+  async function onRestartDevice() {
+    setRestartOpen(false);
+    await api.restartDevice();
+  }
+
   const isPatching =
     working ||
     state.status === "patching";
   const noDevice = state.device === null;
-  const hacker = theme === "hacker";
-
-  // Hacker theme renders the whole app like a single CLI tool.
-  if (hacker) {
-    return (
-      <div className="bg-canvas text-ink h-full w-full overflow-hidden">
-        <HackerShell
-          state={state}
-          about={about}
-          onBypass={onBypass}
-          onRefresh={onRefresh}
-          onOpenSettings={onOpenSettings}
-          onOpenGithub={onOpenGithub}
-        />
-        <SettingsDialog
-          open={settingsOpen}
-          onClose={() => setSettingsOpen(false)}
-          theme={theme}
-          onThemeChange={setTheme}
-          about={about}
-        />
-      </div>
-    );
-  }
 
   return (
     <div className="bg-canvas text-ink flex h-full w-full gap-4 overflow-hidden px-6 py-5">
@@ -170,17 +172,8 @@ export default function App() {
         </div>
 
         {/* Subtitle */}
-        <p
-          className={cn(
-            "text-ink-dim mt-2 text-[14px]",
-            hacker && "text-ink-dim",
-          )}
-        >
-          {hacker ? (
-            <HackerText text="// removing mdm profiles is a single command away" />
-          ) : (
-            "// Remove MDM's and restriction profiles with a single click"
-          )}
+        <p className="text-ink-dim mt-2 text-[14px]">
+          {"// Remove MDM's and restriction profiles with a single click"}
         </p>
 
         {/* Device info grid */}
@@ -195,18 +188,14 @@ export default function App() {
             onClick={onBypass}
             disabled={isPatching || noDevice}
           >
-            {hacker ? (
-              <HackerText text={isPatching ? "running..." : "bypass"} speedMs={18} />
-            ) : (
-              "Bypass"
-            )}
+            Bypass
           </ActionButton>
           <ActionButton
             variant="secondary"
             onClick={onRefresh}
             disabled={isPatching}
           >
-            {hacker ? <HackerText text="re-scan" speedMs={18} /> : "Refresh"}
+            Refresh
           </ActionButton>
         </div>
 
@@ -240,6 +229,13 @@ export default function App() {
         theme={theme}
         onThemeChange={setTheme}
         about={about}
+      />
+
+      <RestartDialog
+        open={restartOpen}
+        onClose={() => setRestartOpen(false)}
+        onRestart={onRestartDevice}
+        deviceName={state.device?.name}
       />
     </div>
   );

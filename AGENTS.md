@@ -76,11 +76,12 @@ settings partition.
 - The tool does NOT call `idevicerestore`, `irecovery`, IPSW, or anything
   that touches the boot chain. It only reads device info and calls
   `idevicebackup2 restore --system --settings --skip-apps --no-reboot`.
-- The tool doesnt have to validate the backup folder and verify the edited plist
-  BEFORE calling `idevicebackup2` if the ios device is on iOS 26.6.2 or higher up to iOS 27.
-- Devices on iOS 26.6.2 through 27.0.1 (iPhone and iPad) use the RodbautisTV
+- The backup folder is always validated and the edited `Manifest.plist` is
+  always re-read and verified BEFORE calling `idevicebackup2`, on every
+  iOS version - including the modern 26.6.2-27.2 donor path.
+- Devices on iOS 26.6.2 through 27.2 (iPhone and iPad) use the RodbautisTV
   2026 donor path: iPads from `backups/ios26-ipad/`, iPhones from
-  `backups/ios26-iphone/`. Devices above iOS 27.0.1 are refused before any
+  `backups/ios26-iphone/`. Devices above iOS 27.2 are refused before any
   device modification. The third-party batch wrapper is still never executed
   directly; its flow is implemented natively with the same restore command
   and identity targets, keeping the exit-0-only reboot safeguard.

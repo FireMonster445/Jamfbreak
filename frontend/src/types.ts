@@ -26,7 +26,7 @@ export interface AppState {
   logs: LogEntry[];
 }
 
-export type ThemeName = "light" | "dark" | "hacker";
+export type ThemeName = "light" | "dark";
 
 export interface AboutInfo {
   app_version: string;

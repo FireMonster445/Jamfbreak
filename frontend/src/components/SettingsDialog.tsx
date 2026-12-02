@@ -15,12 +15,6 @@ const THEMES: Array<{
 }> = [
   { id: "light", name: "Light", desc: "Clean daylight", sample: "#f5f5f5" },
   { id: "dark", name: "Dark", desc: "Default charcoal", sample: "#0a0a0a" },
-  {
-    id: "hacker",
-    name: "Hacker",
-    desc: "Terminal mode, for fun",
-    sample: "#000000",
-  },
 ];
 
 function ThemeTile({

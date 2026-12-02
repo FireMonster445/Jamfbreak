@@ -8,6 +8,7 @@ corrupt backup (which could cause issues after restore).
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import struct
 import sys
@@ -376,40 +377,46 @@ class CompatibilityTest(unittest.TestCase):
         )
         self.assertTrue(
             rodo_pipeline._requires_ios26_iphone_backup(
-                _device_info(product_version="27.0.1", product_type="iPhone18,1")
+                _device_info(product_version="27.2", product_type="iPhone18,1")
             )
         )
         self.assertFalse(
             rodo_pipeline._requires_ios26_iphone_backup(
-                _device_info(product_version="27.0.1", product_type="iPad13,8")
+                _device_info(product_version="27.2", product_type="iPad13,8")
             )
         )
         # Above the window: the modern path no longer applies.
         self.assertFalse(
             rodo_pipeline._requires_ios26_iphone_backup(
-                _device_info(product_version="27.0.2", product_type="iPhone18,1")
+                _device_info(product_version="27.2.1", product_type="iPhone18,1")
             )
         )
         self.assertFalse(
             rodo_pipeline._requires_ios26_ipad_backup(
-                _device_info(product_version="27.0.2")
+                _device_info(product_version="27.2.1")
             )
         )
 
     def test_ios_above_window_is_flagged_unsupported(self):
         self.assertFalse(
             rodo_pipeline._exceeds_supported_ios(
-                _device_info(product_version="27.0.1")
+                _device_info(product_version="27.2")
+            )
+        )
+        # Both "27.2" and "27.2.0" spellings stay inside the window.
+        self.assertFalse(
+            rodo_pipeline._exceeds_supported_ios(
+                _device_info(product_version="27.2.0")
             )
         )
         self.assertTrue(
             rodo_pipeline._exceeds_supported_ios(
-                _device_info(product_version="27.0.2")
+                _device_info(product_version="27.2.1")
             )
         )
         self.assertTrue(
             rodo_pipeline._exceeds_supported_ios(
-                _device_info(product_version="27.1")
+                _device_info(product_version="28.0")
             )
         )
         self.assertFalse(
@@ -593,13 +600,51 @@ class PipelineSafetyTest(unittest.TestCase):
         find_legacy.assert_not_called()
         restore.assert_called_once()
 
+    def test_ios_27_2_iphone_uses_modern_donor(self):
+        """The extended 26.6.2-27.2 window still routes to the 2026 donors."""
+        with tempfile.TemporaryDirectory() as d:
+            modern = _write_valid_backup(
+                Path(d) / "MODERN-IPHONE-SOURCE",
+                product_version="26.6.2",
+                product_type="iPhone13,2",
+            )
+            info = _device_info(
+                product_version="27.2", product_type="iPhone13,2"
+            )
+            with (
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.get_device_info",
+                    side_effect=[info, info],
+                ),
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.find_ios26_iphone_backup_dir",
+                    return_value=modern,
+                ) as find_modern,
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.find_ios26_ipad_backup_dir"
+                ) as find_ipad,
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.restore_backup",
+                    return_value=0,
+                ) as restore,
+            ):
+                result = rodo_pipeline.run_rodo_pipeline(
+                    lambda *_: None, no_reboot=True
+                )
+
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.backup_dir, str(modern))
+        find_modern.assert_called_once_with()
+        find_ipad.assert_not_called()
+        restore.assert_called_once()
+
     def test_ios_above_supported_window_refuses_before_any_device_action(self):
         logs = []
 
         def log(text, kind, tag):
             logs.append(text)
 
-        info = _device_info(product_version="27.0.2")
+        info = _device_info(product_version="27.2.1")
         with (
             mock.patch(
                 "jamfbreak.rodo_pipeline.device.get_device_info",
@@ -619,7 +664,7 @@ class PipelineSafetyTest(unittest.TestCase):
             result = rodo_pipeline.run_rodo_pipeline(log,)
 
         self.assertEqual(result.exit_code, 6)
-        self.assertIn("27.0.1", result.error)
+        self.assertIn("27.2", result.error)
         restore.assert_not_called()
         find_legacy.assert_not_called()
         find_iphone.assert_not_called()
@@ -699,7 +744,7 @@ class PipelineSafetyTest(unittest.TestCase):
                     return_value="idevicerestart.exe",
                 ),
                 mock.patch(
-                    "jamfbreak.rodo_pipeline.subprocess.run",
+                    "jamfbreak.device.subprocess.run",
                     return_value=reboot_result,
                 ) as reboot,
             ):
@@ -710,8 +755,231 @@ class PipelineSafetyTest(unittest.TestCase):
             reboot.assert_called_once_with(
                 ["idevicerestart.exe", "-u", info.udid],
                 check=False,
+                stdout=device.subprocess.PIPE,
+                stderr=device.subprocess.PIPE,
                 timeout=30,
                 creationflags=device.subprocess_creation_flags(),
+            )
+
+    def test_restart_device_reports_acceptance(self):
+        info = _device_info()
+        with (
+            mock.patch(
+                "jamfbreak.device._bin", return_value="idevicerestart.exe"
+            ),
+            mock.patch(
+                "jamfbreak.device.subprocess.run",
+                return_value=mock.Mock(returncode=0),
+            ) as run,
+        ):
+            self.assertTrue(device.restart_device(info.udid))
+        run.assert_called_once_with(
+            ["idevicerestart.exe", "-u", info.udid],
+            check=False,
+            stdout=device.subprocess.PIPE,
+            stderr=device.subprocess.PIPE,
+            timeout=30,
+            creationflags=device.subprocess_creation_flags(),
+        )
+
+    def test_restart_device_failure_returns_false(self):
+        info = _device_info()
+        with (
+            mock.patch(
+                "jamfbreak.device._bin", return_value="idevicerestart.exe"
+            ),
+            mock.patch(
+                "jamfbreak.device.subprocess.run",
+                return_value=mock.Mock(returncode=3),
+            ),
+        ):
+            self.assertFalse(device.restart_device(info.udid))
+
+    def test_restart_device_use_only_after_successful_restore(self):
+        """GUI rule: restart_device is only wired to the user prompt which is
+        only shown for exit_code == 0. Verify the GUI pipeline runs with
+        no_reboot=True and never restarts on a failed restore."""
+        logs = []
+
+        def log(text, kind, tag):
+            logs.append(text)
+
+        with tempfile.TemporaryDirectory() as d:
+            bdir = _write_valid_backup(Path(d) / "SOURCE-UDID")
+            info = _device_info()
+            with (
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.get_device_info",
+                    side_effect=[info, info],
+                ),
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.restore_backup",
+                    return_value=1,
+                ) as restore,
+                mock.patch("jamfbreak.device.subprocess.run") as reboot,
+            ):
+                result = rodo_pipeline.run_rodo_pipeline(
+                    log, backup_dir=str(bdir), no_reboot=True
+                )
+            self.assertEqual(result.exit_code, 3)
+            restore.assert_called_once()
+            reboot.assert_not_called()
+            self.assertTrue(any("will NOT reboot" in line for line in logs))
+
+
+def _write_manifest_db(
+    bdir: Path, entries, *, path_column: str = "relative_path"
+) -> None:
+    """Create a Manifest.db (SQLite Files index) with the given rows."""
+    connection = sqlite3.connect(bdir / "Manifest.db")
+    try:
+        connection.execute(
+            "CREATE TABLE Files ("
+            f"fileID TEXT PRIMARY KEY, domain TEXT, {path_column} TEXT)"
+        )
+        connection.executemany(
+            f"INSERT INTO Files (fileID, domain, {path_column}) VALUES (?,?,?)",
+            entries,
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+class WallpaperExclusionTest(unittest.TestCase):
+    """The donor's wallpaper must never be restored onto the device."""
+
+    def test_wallpaper_entries_removed_normal_entries_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            bdir = _write_valid_backup(Path(d) / "SOURCE-UDID")
+            _write_manifest_db(
+                bdir,
+                [
+                    ("wpimg0001", "HomeDomain", "Library/Wallpapers/lockup.png"),
+                    (
+                        "wpstore01",
+                        "SysSharedContainerDomain-SystemGroup:com.apple"
+                        ".wallpaper.store",
+                        "Store/main.store",
+                    ),
+                    (
+                        "photo0001",
+                        "CameraRollDomain",
+                        "Media/DCIM/IMG_0001.JPG",
+                    ),
+                    (
+                        "prefs0001",
+                        "HomeDomain",
+                        "Library/Preferences/com.apple.Preferences.plist",
+                    ),
+                ],
+            )
+            (bdir / "wpimg0001").write_bytes(b"wallpaper-bytes")
+            (bdir / "photo0001").write_bytes(b"photo-bytes")
+
+            info = _device_info()
+            logs = []
+
+            def log(text, kind, tag):
+                logs.append(text)
+
+            with (
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.get_device_info",
+                    side_effect=[info, info],
+                ),
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.restore_backup",
+                    return_value=0,
+                ) as restore,
+            ):
+                result = rodo_pipeline.run_rodo_pipeline(
+                    log,
+                    backup_dir=str(bdir),
+                    no_reboot=True,
+                    keep_backup_copy=True,
+                )
+
+            self.assertEqual(result.exit_code, 0)
+            restore.assert_called_once()
+            self.assertTrue(
+                any("Wallpaper excluded from working copy" in line for line in logs)
+            )
+
+            retained = next(
+                Path(line[len("Patched working copy retained at "):])
+                for line in logs
+                if line.startswith("Patched working copy retained at ")
+            )
+            connection = sqlite3.connect(retained / "SOURCE-UDID" / "Manifest.db")
+            try:
+                remaining = set(
+                    connection.execute("SELECT fileID FROM Files").fetchall()
+                )
+            finally:
+                connection.close()
+            self.assertEqual(remaining, {("photo0001",), ("prefs0001",)})
+            self.assertFalse((retained / "SOURCE-UDID" / "wpimg0001").is_file())
+            self.assertTrue((retained / "SOURCE-UDID" / "photo0001").is_file())
+            shutil.rmtree(retained, ignore_errors=True)
+
+    def test_wallpaper_entries_removed_with_real_donor_schema(self):
+        """Real backups name the path column relativePath, not relative_path."""
+        with tempfile.TemporaryDirectory() as d:
+            bdir = _write_valid_backup(Path(d) / "SOURCE-UDID")
+            _write_manifest_db(
+                bdir,
+                [
+                    ("wpimg0001", "HomeDomain", "Library/Wallpapers/lockup.png"),
+                    (
+                        "prefs0001",
+                        "HomeDomain",
+                        "Library/Preferences/com.apple.Preferences.plist",
+                    ),
+                ],
+                path_column="relativePath",
+            )
+
+            removed = rodo_pipeline._strip_wallpaper_sqlite(bdir / "Manifest.db")
+
+            self.assertEqual(removed, 1)
+            connection = sqlite3.connect(bdir / "Manifest.db")
+            try:
+                remaining = set(
+                    connection.execute("SELECT fileID FROM Files").fetchall()
+                )
+            finally:
+                connection.close()
+            self.assertEqual(remaining, {("prefs0001",)})
+
+    def test_donor_without_wallpaper_entries_is_untouched(self):
+        """No Manifest.db (legacy mbdb donor): strip is a clean no-op."""
+        with tempfile.TemporaryDirectory() as d:
+            bdir = _write_valid_backup(Path(d) / "SOURCE-UDID")
+            info = _device_info()
+            logs = []
+
+            def log(text, kind, tag):
+                logs.append(text)
+
+            with (
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.get_device_info",
+                    side_effect=[info, info],
+                ),
+                mock.patch(
+                    "jamfbreak.rodo_pipeline.device.restore_backup",
+                    return_value=0,
+                ) as restore,
+            ):
+                result = rodo_pipeline.run_rodo_pipeline(
+                    log, backup_dir=str(bdir), no_reboot=True
+                )
+
+            self.assertEqual(result.exit_code, 0)
+            restore.assert_called_once()
+            self.assertTrue(
+                any("nothing to exclude" in line for line in logs)
             )
 
 
@@ -870,6 +1138,7 @@ def main(argv=None) -> int:
         loader.loadTestsFromTestCase(RestoreCommandTest),
         loader.loadTestsFromTestCase(PipelineSafetyTest),
         loader.loadTestsFromTestCase(FindBackupDirTest),
+        loader.loadTestsFromTestCase(WallpaperExclusionTest),
         loader.loadTestsFromTestCase(PublicGuiTest),
         loader.loadTestsFromTestCase(PublicReleaseTest),
         loader.loadTestsFromTestCase(PublicTreePrivacyTest),

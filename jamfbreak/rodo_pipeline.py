@@ -9,7 +9,7 @@ This implements the method from FireMonster445/RodoExploit:
   3. idevicebackup2 restore --system --settings --skip-apps --no-reboot
   4. idevicerestart
 
-Devices on iOS 26.6.2 through 27.0.1 use the RodbautisTV method instead
+Devices on iOS 26.6.2 through 27.2 use the RodbautisTV method instead
 (the device-class donors behind RodbautisTVMDMBypass2026.bat). That method
 uses the same restore command shape (-s <donor> restore --system --settings
 --skip-apps --no-reboot) and the same Manifest.plist identity targets
@@ -65,9 +65,9 @@ This pipeline reduces bootloop and data-loss risk with these controls:
    produce a corrupt backup from a floating-point or encoding error.
 
 7. **Version gate.** Devices are only restored on an iOS/iPadOS version
-   the reviewed donor pipeline was validated for: 26.6.2 through 27.0.1
+   the reviewed donor pipeline was validated for: 26.6.2 through 27.2
    route to the dedicated RodbautisTV donors, older versions route to the
-   legacy RodoExploit donor, and anything above 27.0.1 is refused before
+   legacy RodoExploit donor, and anything above 27.2 is refused before
    the device is touched.
 """
 
@@ -105,7 +105,7 @@ _BACKUPS_DIR = asset_dir("backups")
 _IOS26_IPAD_BACKUPS_DIR = _BACKUPS_DIR / "ios26-ipad"
 _IOS26_IPHONE_BACKUPS_DIR = _BACKUPS_DIR / "ios26-iphone"
 _IOS26_IPAD_MIN_VERSION = (26, 6, 2)
-_IOS27_MAX_VERSION = (27, 0, 1)
+_IOS27_MAX_VERSION = (27, 2, 0)
 
 MAX_PLIST_BYTES = 16 * 1024 * 1024
 MAX_BACKUP_FILES = 10_000
@@ -148,7 +148,7 @@ def find_ios26_iphone_backup_dir() -> Optional[Path]:
 
 
 def _version_in_modern_window(version: tuple[int, ...] | None) -> bool:
-    """Return whether 26.6.2 <= version <= 27.0.1 (the RodbautisTV window)."""
+    """Return whether 26.6.2 <= version <= 27.2 (the RodbautisTV window)."""
     return (
         version is not None
         and _IOS26_IPAD_MIN_VERSION <= version <= _IOS27_MAX_VERSION
@@ -156,7 +156,7 @@ def _version_in_modern_window(version: tuple[int, ...] | None) -> bool:
 
 
 def _needs_modern_2026_donor(info: device.DeviceInfo) -> bool:
-    """Return whether this device runs iOS 26.6.2 up to 27.0.1."""
+    """Return whether this device runs iOS 26.6.2 up to 27.2."""
     return _version_in_modern_window(_version_parts(info.product_version))
 
 
@@ -177,10 +177,108 @@ def _requires_ios26_iphone_backup(info: device.DeviceInfo) -> bool:
 
 
 def _exceeds_supported_ios(info: device.DeviceInfo) -> bool:
-    """Return whether the device runs an iOS/iPadOS above 27.0.1."""
+    """Return whether the device runs an iOS/iPadOS above 27.2."""
     version = _version_parts(info.product_version)
     return version is not None and version > _IOS27_MAX_VERSION
 
+
+WALLPAPER_KEYWORD = "wallpaper"
+
+
+_FILES_PATH_COLUMNS = ("relativePath", "relative_path")
+
+
+def _files_path_column(connection: sqlite3.Connection) -> str:
+    """Return the path column name used by this Manifest.db schema.
+
+    Real device backups use ``relativePath``; some generated/legacy indexes
+    use ``relative_path``. Fail closed instead of guessing.
+    """
+    columns = {
+        str(row[1]) for row in connection.execute("PRAGMA table_info(Files)")
+    }
+    for name in _FILES_PATH_COLUMNS:
+        if name in columns:
+            return name
+    raise BackupValidationError(
+        "Manifest.db has no relative path column; refusing to guess which "
+        "entries to exclude"
+    )
+
+
+def _strip_wallpaper_sqlite(manifest_db: Path) -> int:
+    """Remove wallpaper rows (and their files) from a Manifest.db index."""
+    if not manifest_db.is_file():
+        return 0
+    try:
+        with closing(sqlite3.connect(manifest_db)) as connection:
+            path_column = _files_path_column(connection)
+            rows = connection.execute(
+                "SELECT fileID FROM Files "
+                f"WHERE domain LIKE ? OR {path_column} LIKE ?",
+                (f"%{WALLPAPER_KEYWORD}%", f"%{WALLPAPER_KEYWORD}%"),
+            ).fetchall()
+            if not rows:
+                return 0
+            with connection:
+                connection.execute(
+                    "DELETE FROM Files "
+                    f"WHERE domain LIKE ? OR {path_column} LIKE ?",
+                    (f"%{WALLPAPER_KEYWORD}%", f"%{WALLPAPER_KEYWORD}%"),
+                )
+            # Confirm the deletion actually stuck (WAL/checkpoint safety).
+            leftovers = connection.execute(
+                f"SELECT 1 FROM Files WHERE domain LIKE ? OR {path_column} LIKE ? "
+                "LIMIT 1",
+                (f"%{WALLPAPER_KEYWORD}%", f"%{WALLPAPER_KEYWORD}%"),
+            ).fetchone()
+            if leftovers:
+                raise BackupValidationError(
+                    "wallpaper rows were not fully removed from Manifest.db"
+                )
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.DatabaseError as exc:
+        raise BackupValidationError(
+            f"could not remove wallpaper entries from Manifest.db: {exc}"
+        ) from exc
+    # Best-effort on-disk cleanup: each Files.fileID is the filename on disk
+    # (optionally under a two-hex-char bucket folder). Files that stay on
+    # disk but are no longer in the index are simply never restored.
+    backup_root: Path = manifest_db.parent
+    for (file_id,) in rows:
+        if not isinstance(file_id, str) or not file_id:
+            continue
+        for candidate in (backup_root / file_id, backup_root / file_id[:2] / file_id):
+            try:
+                if candidate.is_file():
+                    candidate.unlink()
+                    break
+            except OSError:
+                pass
+    return len(rows)
+
+
+def _strip_wallpaper_entries(work_dir: Path, log: LogFn) -> None:
+    """
+    Strip wallpaper data from the WORKING COPY so the donor's wallpaper is
+    never restored onto the device (the device keeps its own wallpaper).
+
+    Manifest.db is the backup index; dropping its wallpaper rows means
+    idevicebackup2 never restores those files. This runs only on the
+    private working copy, before validation - the original donor is
+    never touched, and a failure here aborts before any device change.
+    """
+    removed = _strip_wallpaper_sqlite(work_dir / "Manifest.db")
+    if removed:
+        label = "entry" if removed == 1 else "entries"
+        log(
+            f"Wallpaper excluded from working copy ({removed} index {label}): "
+            "the device's own wallpaper is preserved.",
+            "info",
+            None,
+        )
+    else:
+        log("No wallpaper entries in donor index; nothing to exclude.", "info", None)
 
 def edit_manifest_plist(
     manifest_path: Path,
@@ -605,14 +703,14 @@ def run_rodo_pipeline(
     log(f"Serial   : {info.serial}", "info", None)
     log(f"UDID     : {info.udid}", "info", None)
 
-    # The reviewed donors cover iOS 26.6.2 through 27.0.1 (RodbautisTV
+    # The reviewed donors cover iOS 26.6.2 through 27.2 (RodbautisTV
     # 2026 method) plus every version the legacy RodoExploit donor covers.
-    # Anything above 27.0.1 has no reviewed donor: refuse before the device
+    # Anything above 27.2 has no reviewed donor: refuse before the device
     # is touched instead of running an unvalidated restore.
     if _exceeds_supported_ios(info):
         log(
             f"iOS {info.product_version} is above the supported bypass "
-            "range (up to 27.0.1).",
+            "range (up to 27.2).",
             "error",
             None,
         )
@@ -623,7 +721,7 @@ def run_rodo_pipeline(
             None,
         )
         result.exit_code = 6
-        result.error = f"iOS {info.product_version} exceeds the supported 27.0.1 limit"
+        result.error = f"iOS {info.product_version} exceeds the supported 27.2 limit"
         return result
 
     modern_2026 = _needs_modern_2026_donor(info)
@@ -706,6 +804,11 @@ def run_rodo_pipeline(
         shutil.copytree(bdir, work_dir)
         log(f"Working copy: {work_dir} (original preserved)", "info", None)
 
+        # Keep the device's own wallpaper: drop the donor's wallpaper
+        # entries from the private working copy BEFORE validation, so the
+        # same validation gate still covers what we are about to restore.
+        _strip_wallpaper_entries(work_dir, log)
+
         # Validate the copy independently before editing it.
         _validate_backup_folder(work_dir, log)
 
@@ -765,18 +868,11 @@ def run_rodo_pipeline(
         if not no_reboot:
             log("Restarting device after successful restore…", "info", None)
             try:
-                restart_exe = device._bin("idevicerestart")
-                reboot = subprocess.run(
-                    [restart_exe, "-u", info.udid],
-                    check=False,
-                    timeout=30,
-                    creationflags=device.subprocess_creation_flags(),
-                )
-                if reboot.returncode == 0:
+                if device.restart_device(info.udid):
                     log("Device accepted the reboot request.", "info", None)
                 else:
                     log(
-                        f"idevicerestart returned {reboot.returncode}; "
+                        "idevicerestart reported failure; "
                         "reboot manually when ready.",
                         "info",
                         None,

@@ -39,7 +39,7 @@ from . import device
 from . import rodo_pipeline
 from .gui_html import HTML
 
-APP_VERSION = "1.0.8"
+APP_VERSION = "1.0.9"
 REPO_URL = "https://github.com/FireMonster445/Jamfbreak"
 
 
@@ -70,6 +70,8 @@ class GuiApi:
       - get_state() -> dict with status, status_text, device, logs
       - refresh()   -> re-detect device
       - start_bypass() -> run the bypass pipeline in a background thread
+      - restart_device() -> reboot the device when the user accepts the
+        restart prompt shown after a successful restore
     """
 
     def __init__(self):
@@ -155,6 +157,25 @@ class GuiApi:
         threading.Thread(target=self._run_bypass, daemon=True).start()
         return {"ok": True}
 
+    def restart_device(self) -> dict:
+        """
+        Reboot the device at the user's explicit request.
+
+        The GUI pipeline runs with no_reboot=True, so the device restarts
+        only when the user accepts the restart prompt — and that prompt is
+        only shown after a successful restore (exit 0), preserving the
+        controlled-reboot safeguard.
+        """
+        if self._patching:
+            return {"ok": False, "error": "bypass in progress"}
+        info = self._device
+        if not info:
+            return {"ok": False, "error": "no device"}
+        threading.Thread(
+            target=self._restart_guarded, args=(info.udid,), daemon=True
+        ).start()
+        return {"ok": True}
+
     # -------------------------------------------------------------- internals
     def _log(self, text: str, kind: str = "info", tag: Optional[str] = None) -> None:
         with self._lock:
@@ -203,7 +224,14 @@ class GuiApi:
             self._log(text, kind, tag)
 
         try:
-            result = rodo_pipeline.run_rodo_pipeline(log_fn, udid_filter=udid)
+            # no_reboot=True: in the GUI the device restarts only when the
+            # user accepts the restart prompt shown after a successful
+            # restore. A failed restore never triggers a restart.
+            result = rodo_pipeline.run_rodo_pipeline(
+                log_fn,
+                udid_filter=udid,
+                no_reboot=True,
+            )
         except Exception as exc:
             self._log(f"Unexpected error: {exc}", "error", None)
             result = type("R", (), {"exit_code": 5})()
@@ -223,6 +251,24 @@ class GuiApi:
             self._log(
                 f"Bypass failed (exit {result.exit_code}). Review the log before "
                 "retrying; failed restore state may be uncertain.",
+                "error",
+                None,
+            )
+
+    def _restart_guarded(self, udid: str) -> None:
+        """Called from the GUI restart prompt; logs the idevicerestart result."""
+        self._log("Restart requested; sending idevicerestart…", "info", None)
+        try:
+            accepted = device.restart_device(udid)
+            reason = ""
+        except Exception as exc:  # binary missing, device gone, timeout…
+            accepted, reason = False, str(exc)
+        if accepted:
+            self._log("Device accepted the reboot request.", "info", None)
+        else:
+            detail = f" ({reason})" if reason else ""
+            self._log(
+                f"idevicerestart failed{detail}; reboot manually when ready.",
                 "error",
                 None,
             )
