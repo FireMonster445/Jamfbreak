@@ -109,7 +109,7 @@ All paths use the same guarded Python pipeline: validate, copy, edit, verify,
 settings-only restore, and a restart only after a zero restore exit code (the
 GUI asks you to confirm before it sends the restart).
 
-The v1.0.9 portable release ships both modern donors under `backups/`:
+The portable release ships both modern donors under `backups/`:
 `ios26-ipad/` for iPads and `ios26-iphone/` for iPhones.
 
 Devices above iOS 27.2 are refused before any device modification: no

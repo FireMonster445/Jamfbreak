@@ -1,3 +1,6 @@
+@import "tailwindcss";
+@import "@fontsource-variable/outfit";
+
 /*
  * Jamfbreak theme tokens. Every color is a CSS variable switched by
  * data-theme="light" | "dark" on <html>, mapped into Tailwind utilities

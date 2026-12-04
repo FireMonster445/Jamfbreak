@@ -39,7 +39,7 @@ from . import device
 from . import rodo_pipeline
 from .gui_html import HTML
 
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 REPO_URL = "https://github.com/FireMonster445/Jamfbreak"
 
 
